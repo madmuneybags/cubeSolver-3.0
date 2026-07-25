@@ -125,8 +125,15 @@ def send_to_esp32(sock, cmd, data):
     message = f"{cmd}:{data}\n"
     print(message)
     sock.sendall(message.encode())
-    response = sock.recv(1024).decode().strip()
-    print(response)
+    buffer = ""
+    while True:
+        chunk = sock.recv(1024).decode()
+        if not chunk:
+            break
+        buffer += chunk
+        if "done" in buffer:
+            break
+    return buffer
 
 
 def connect_to_esp32():
