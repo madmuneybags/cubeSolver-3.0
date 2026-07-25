@@ -1,6 +1,11 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <HTTPClient.h>
+#include <ESPNexUpload.h>
+
+#define NEXTION_RX 18   // ESP32 receives from Nextion TX
+#define NEXTION_TX 17   // ESP32 transmits to Nextion RX
 
 const char* ssid = "Aaron";
 const char* password = "password";
@@ -14,6 +19,10 @@ const int UDP_PORT = 5001;
 const int TCP_PORT = 5000;
 
 char incomingPacket[255];
+
+HardwareSerial displaySerial(1);
+ESPNexUpload nextion(9600);
+
 
 /*
 M1 = L
@@ -39,6 +48,9 @@ const uint8_t U_DIR = 2;
 
 const u_int8_t EN = 11;
 
+uint32_t startTime;
+bool timerRunning = false;
+
 void initPins();
 void rotateMotors90(uint8_t step, uint8_t dir, bool clockwise);
 void rotateMotors180(uint8_t step);
@@ -46,10 +58,15 @@ void rotateMotors180(uint8_t step);
 void parseSteps(String solution);
 void executeMove(const String& move);
 void checkDiscovery();
+void updateDisplay();
+void updateNextionText(const char* component, const char* value);
+void startTimer();
 
 void setup() {
   initPins();
+  displaySerial.begin(9600, SERIAL_8N1, NEXTION_RX, NEXTION_TX);
   WiFi.begin(ssid, password);
+  
 
   while (WiFi.status() != WL_CONNECTED){
     delay(500);
@@ -72,11 +89,20 @@ void loop() {
   }
   
   if (client.available()) {
-    String msg = client.readStringUntil('\n');
+    String cmd = client.readStringUntil(':');
+    String data = client.readStringUntil('\n');
 
+    cmd.trim();
 
-    //digitalWrite(EN, HIGH);
-    parseSteps(msg);
+    if (cmd == "DISP"){
+      updateDisplay();
+      client.println("Updated");
+      return;
+    } else {
+      client.println("Starting Solve:...");
+      parseSteps(data);
+      client.println("done");
+    }
   }
 }
 
@@ -111,9 +137,6 @@ void checkDiscovery()
             incomingPacket[len] = '\0';
         }
 
-        Serial.print("UDP received: ");
-        Serial.println(incomingPacket);
-
         if (String(incomingPacket) == "DISCOVER_CUBESOLVER")
         {
             String response = "CUBESOLVER:" + WiFi.localIP().toString();
@@ -124,10 +147,7 @@ void checkDiscovery()
             );
 
             udp.print(response);
-
             udp.endPacket();
-
-            Serial.println("Discovery response sent");
         }
     }
 }
@@ -135,8 +155,22 @@ void checkDiscovery()
 void parseSteps(String solution){
   digitalWrite(EN, HIGH);
   delayMicroseconds(2000000);
+  startTimer();
+  client.println(solution.length());
   while (solution.length() > 0)
   {
+    
+    if(timerRunning)
+    {
+        uint32_t elapsed = millis() - startTime;
+
+        uint32_t seconds = elapsed / 1000;
+        uint32_t hundredths = (elapsed % 1000) / 10;
+
+        char buffer[10];
+
+        updateNextionText("tTimer", );
+    }
       int space = solution.indexOf(' ');
 
       String move;
@@ -152,7 +186,7 @@ void parseSteps(String solution){
           move = solution.substring(0, space);
           solution = solution.substring(space + 1);
       }
-      client.println(move);
+      
       executeMove(move);
   }
   digitalWrite(EN, LOW);
@@ -226,4 +260,52 @@ void rotateMotors180(uint8_t step){
     digitalWrite(step, LOW);
     delayMicroseconds(2000);
   }
+}
+
+void updateDisplay()
+{
+  // displaySerial.print("connect");
+  // displaySerial.write(0xFF);
+  // displaySerial.write(0xFF);
+  // displaySerial.write(0xFF);
+
+
+
+    HTTPClient http;
+    IPAddress client_ip = client.remoteIP();
+
+    http.begin("http://" + client_ip.toString() + ":8000/display.tft");
+
+    int code = http.GET();
+
+    if (code != HTTP_CODE_OK) {
+        client.printf("HTTP Error: %d\n", code);
+        return;
+    }
+    bool result = nextion.prepareUpload(http.getSize());
+    WiFiClient *stream = http.getStreamPtr();
+    client.println("Starting upload...");
+    client.println(http.getSize());
+    if (nextion.upload(*stream)) {
+        client.println("Upload successful!");
+    } else {
+        client.println("Upload failed.");
+    }
+
+    http.end();
+}
+
+
+void updateNextionText(const char* component, const char* value)
+{    client.println("display updated");
+    String command = String(component) + ".txt=\"" + String(value) + "\"";
+    nextion.sendCommand(command.c_str());
+
+}
+
+void startTimer()
+{
+    client.println("Starting Timer");
+    startTime = millis();
+    timerRunning = true;
 }
