@@ -1,4 +1,5 @@
 import argparse
+import json
 import cv2
 import numpy as np
 import socket
@@ -10,6 +11,15 @@ from services.camera import open_camera, close_camera, read_frame, draw_overlay,
 from services.color import classify_color
 
 FACE_ORDER = ["U", "R", "F", "D", "L", "B"]
+
+COLOR_MAP = {
+    "white": "U",
+    "yellow": "D",
+    "blue": "R",
+    "red": "F",
+    "orange": "B",
+    "green": "L",
+}
 cube = {
     "U1": "?",
     "U2": "?",
@@ -99,11 +109,86 @@ def print_facelet_string(face_data):
     return s
 
 
+def reverse_moves(moves):
+    inverted = []
+    for move in reversed(moves):
+        if move.endswith("'"):
+            inverted.append(move[:-1])
+        elif move.endswith("2"):
+            inverted.append(move)
+        else:
+            inverted.append(move + "'")
+    return inverted
+
+
+def send_to_esp32(sock, cmd, data):
+    message = f"{cmd}:{data}\n"
+    print(message)
+    sock.sendall(message.encode())
+    response = sock.recv(1024).decode().strip()
+    print(response)
+
+
+def connect_to_esp32():
+    ip = find_address()
+    if not ip:
+        print("ESP32 not found")
+        return None
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.connect((ip, 5000))
+    print(f"Connected to ESP32 at {ip}")
+    return sock
+
+
+def scan_cube(sock):
+    with open("scan_moves.json") as f:
+        positions = json.load(f)
+
+    for i, pos in enumerate(positions):
+        moves = pos.get("moves", [])
+        face_map = pos.get("map", {})
+
+        if moves:
+            moves_str = " ".join(moves)
+            print(f"Position {i}: executing {moves_str}")
+            send_to_esp32(sock, "SCAN", moves_str)
+        else:
+            print(f"Position {i}: no moves (initial state)")
+
+        x, y, w, h = get_overlay_rectangle()
+        frame = read_frame()
+        roi = frame[y:y + h, x:x + w].copy()
+        colors = sample_face_colors(roi)
+
+        for cell_idx, facelet in face_map.items():
+            color_name = colors[int(cell_idx)]
+            if color_name and color_name in COLOR_MAP:
+                cube[facelet] = COLOR_MAP[color_name]
+
+        if moves:
+            undo = reverse_moves(moves)
+            undo_str = " ".join(undo)
+            print(f"Position {i}: undoing {undo_str}")
+            send_to_esp32(sock, "SCAN", undo_str)
+
+    print("Scan complete")
+
+
+def build_facelet_string():
+    s = ""
+    for face in FACE_ORDER:
+        for i in range(1, 10):
+            s += cube[f"{face}{i}"]
+    return s
+
+
 def main():
     parser = argparse.ArgumentParser(description="Rubik's Cube Face Scanner")
     parser.add_argument("--camera", "-c", type=int, default=0, help="Camera index (default: 0)")
     args = parser.parse_args()
 
+
+    esp32_sock = connect_to_esp32()
 
     open_camera(args.camera)
 
@@ -126,36 +211,30 @@ def main():
             continue
 
         if key == 32:  # Space
-            x, y, w, h = get_overlay_rectangle()
-            roi = frame[y:y + h, x:x + w].copy()
-            colors = sample_face_colors(roi)
-            # mapped, solve
+            if not esp32_sock:
+                print("ESP32 not connected")
+                continue
 
-            print(colors)
+            scan_cube(esp32_sock)
 
-            # facelet_str = print_facelet_string(cube)
-            # print(f"\nFacelet string:\n  {facelet_str}")
-            # print(f"\n  Length: {len(facelet_str)}\n")
-            # close_camera()
+            facelet_str = build_facelet_string()
+            print(f"\nFacelet string:\n  {facelet_str}")
+            print(f"\n  Length: {len(facelet_str)}\n")
 
-            # solverResponse = subprocess.run(["node", "services/solver/index.js", facelet_str], capture_output=True, text=True)
-            # solveInstructions = solverResponse.stdout + "\n"
+            close_camera()
 
-            # print("\n" + solveInstructions)
+            result = subprocess.run(
+                ["node", "services/solver/index.js", facelet_str],
+                capture_output=True, text=True
+            )
+            solution = result.stdout.strip()
+            print(f"\nSolution: {solution}")
 
-            # input("Press Enter to continue...")
-            
-            # HOST = find_address()
-            # PORT = 5000
+            if solution and solution != "Already solved":
+                response = send_to_esp32(esp32_sock, "SOLVE", solution)
+                print(response)
 
-            # sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            # sock.connect((HOST, PORT))
-            # sock.sendall(solveInstructions.encode())
-            # response = sock.recv(1024).decode().strip()
-            # print(response)
-
-            # sock.close()
-            # return
+            open_camera(args.camera)
 
     close_camera()
 
